@@ -1,0 +1,12 @@
+build:
+  gpu: true
+  cog_runtime: true
+  python_version: "3.10"
+  python_requirements: "./service_requirements.txt"
+  system_packages:
+    - "git"
+    # - "libsentencepiece-dev"
+    # - "cmake"
+    # - "pkg-config"
+
+predict: "predict.py:Predictor"
