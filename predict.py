@@ -1,3 +1,7 @@
+import json_numpy
+
+json_numpy.patch()
+
 import base64
 import io
 import json
@@ -41,10 +45,10 @@ class Predictor(BasePredictor):
         # load_in_8bit=True, but this can cause dtype issues
         self.model = AutoModelForVision2Seq.from_pretrained(
             model_name,
-            device_map="auto",
-            torch_dtype=torch.float16,
+            torch_dtype=torch.bfloat16,
             trust_remote_code=True,
-        )
+            low_cpu_mem_usage=True,
+        ).to("cuda:0")
 
         self.model.eval()
         print("Model loaded successfully!")
@@ -73,58 +77,6 @@ class Predictor(BasePredictor):
             # File path
             return Image.open(img_input).convert("RGB")
 
-    def _parse_action_output(self, output_text: str) -> List[List[float]]:
-        """Parse model output text into action arrays"""
-        try:
-            # OpenVLA typically outputs actions in a structured format
-            # This is a simplified parser - adjust based on actual output format
-            actions = []
-
-            # Look for numerical patterns in the output
-            lines = output_text.strip().split("\n")
-            for line in lines:
-                # Try to extract numbers from each line
-                numbers = []
-                import re
-
-                # Find all floating point numbers
-                matches = re.findall(r"-?\d+\.?\d*", line)
-                if matches:
-                    try:
-                        numbers = [float(x) for x in matches]
-                        if len(numbers) == self.action_dim:
-                            actions.append(numbers)
-                    except ValueError:
-                        continue
-
-            # If no valid actions found, try parsing as JSON-like structure
-            if not actions:
-                try:
-                    # Try to find JSON-like arrays in the text
-                    import ast
-
-                    for line in lines:
-                        if "[" in line and "]" in line:
-                            # Extract the array part
-                            start = line.find("[")
-                            end = line.rfind("]") + 1
-                            array_str = line[start:end]
-                            parsed = ast.literal_eval(array_str)
-                            if (
-                                isinstance(parsed, list)
-                                and len(parsed) == self.action_dim
-                            ):
-                                actions.append([float(x) for x in parsed])
-                except:
-                    pass
-
-            return actions if actions else [[0.0] * self.action_dim]
-
-        except Exception as e:
-            print(f"Error parsing actions: {e}")
-            # Return zero action as fallback
-            return [[0.0] * self.action_dim]
-
     def predict(
         self,
         image: str = Input(description="Base64-encoded camera image or file path"),
@@ -152,57 +104,28 @@ class Predictor(BasePredictor):
 
             # Create the input prompt for OpenVLA
             # Standard format: "What action should the robot take to {instruction}?"
-            input_text = f"What action should the robot take to {instruction}?"
+            input_text = (
+                f"In: What action should the robot take to {instruction.lower()}?\nOut:"
+            )
 
             # Process inputs with the processor
-            inputs = self.processor(
-                text=input_text, images=processed_image, return_tensors="pt"
+            inputs = self.processor(input_text, processed_image).to(
+                "cuda:0", dtype=torch.bfloat16
             )
-
-            # Move to GPU and ensure correct dtype for all tensor inputs
-            if torch.cuda.is_available():
-                device_inputs = {}
-                for k, v in inputs.items():
-                    if isinstance(v, torch.Tensor):
-                        if v.dtype.is_floating_point:
-                            device_inputs[k] = v.cuda().to(torch.float16)
-                        else:
-                            device_inputs[k] = v.cuda()
-                    else:
-                        device_inputs[k] = v
-                inputs = device_inputs
-
-            # Generate actions
-            with torch.no_grad():
-                outputs = self.model.generate(
-                    **inputs,
-                    max_new_tokens=max_new_tokens,
-                    temperature=temperature,
-                    do_sample=temperature > 0,
-                    pad_token_id=self.processor.tokenizer.eos_token_id,
-                )
-
-            # Decode the generated tokens
-            generated_tokens = outputs[0][inputs["input_ids"].shape[1] :]
-            decoded_text = self.processor.tokenizer.decode(
-                generated_tokens, skip_special_tokens=True
+            action = self.model.predict_action(
+                **inputs, unnorm_key="bridge_orig", do_sample=False
             )
-
-            print(f"Generated text: {decoded_text}")
-
-            # Parse actions from the decoded text
-            parsed_actions = self._parse_action_output(decoded_text)
 
             return Output(
                 success=True,
                 error=None,
-                raw_actions_json=json.dumps(parsed_actions),
-                action_chunk_size=len(parsed_actions),
+                raw_actions_json=json_numpy.dumps(action),
+                action_chunk_size=len(action),
                 model="openvla/openvla-7b",
                 task_instruction=instruction,
                 num_images=1,
                 temperature=temperature,
-                quantization="float16",
+                quantization="bfloat16",
             )
 
         except Exception as e:
@@ -215,5 +138,5 @@ class Predictor(BasePredictor):
                 task_instruction=instruction,
                 num_images=0,
                 temperature=temperature,
-                quantization="float16",
+                quantization="bfloat16",
             )

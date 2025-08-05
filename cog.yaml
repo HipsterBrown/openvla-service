@@ -5,8 +5,5 @@ build:
   python_requirements: "./service_requirements.txt"
   system_packages:
     - "git"
-    # - "libsentencepiece-dev"
-    # - "cmake"
-    # - "pkg-config"
 
 predict: "predict.py:Predictor"

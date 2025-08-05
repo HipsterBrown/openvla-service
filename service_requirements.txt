@@ -1,5 +1,6 @@
 accelerate>=0.25.0
 bitsandbytes
+json_numpy
 timm==0.9.10
 tokenizers==0.19.1
 torch>=2.2.0
